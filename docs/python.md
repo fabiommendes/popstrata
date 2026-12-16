@@ -5,8 +5,9 @@ pip install popstrata
 ```
 
 The module has one function, `infer`. It takes arrays and returns arrays, and
-writes no files. With the same data, settings and seed, it gives the same results
-as the program.
+writes no files. With the same seed it gives the same results as the
+program, if the alleles have the same codes: the program numbers the alleles of a
+`.csv` file in the order that they appear.
 
 ```python
 import popstrata
@@ -19,7 +20,8 @@ result.ancestry
 
 An array of integers with the shape (individuals, loci, ploidy). Each allele is a
 code from 0 to 254, and a negative number is a missing allele. The codes of a
-locus mean nothing: their order has no effect on the model.
+locus mean nothing: their order has no effect on the model. It changes the random
+numbers of each allele, so a run with other codes is like a run with another seed.
 
 If the data has the number of copies of one allele (0, 1 or 2, and -1 for missing),
 convert it first:
