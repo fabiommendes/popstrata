@@ -45,23 +45,30 @@ pub fn accept(rng: &mut impl Rng, ln_ratio: f64) -> bool {
 ///
 /// A small shape gives variates below the smallest `f64`.
 pub fn ln_gamma_draw(rng: &mut impl Rng, shape: f64) -> f64 {
-    let draw = |shape: f64, rng: &mut _| {
-        let gamma = Gamma::new(shape, 1.0).expect("the shape is positive and finite");
-        gamma.sample(rng).ln()
-    };
     if shape >= 1.0 {
-        draw(shape, rng)
+        draw_gamma(rng, shape).ln()
     } else {
-        draw(shape + 1.0, rng) + (1.0 - rng.random::<f64>()).ln() / shape
+        draw_gamma(rng, shape + 1.0).ln() + (1.0 - rng.random::<f64>()).ln() / shape
     }
+}
+
+fn draw_gamma(rng: &mut impl Rng, shape: f64) -> f64 {
+    Gamma::new(shape, 1.0).expect("the shape is positive and finite").sample(rng)
 }
 
 /// Fills `out` with a draw from a Dirichlet distribution.
 pub fn draw_dirichlet(rng: &mut impl Rng, shapes: impl Iterator<Item = f64>, out: &mut [f64]) {
-    for (value, shape) in out.iter_mut().zip(shapes) {
-        *value = ln_gamma_draw(rng, shape);
+    out.iter_mut().zip(shapes).for_each(|(value, shape)| *value = shape);
+    if out.iter().any(|&shape| shape < 1.0) {
+        out.iter_mut().for_each(|value| *value = ln_gamma_draw(rng, *value));
+        return normalize_ln(out);
     }
-    normalize_ln(out);
+    // These draws cannot underflow, and need no logarithms.
+    for value in &mut *out {
+        *value = draw_gamma(rng, *value);
+    }
+    let total: f64 = out.iter().sum();
+    out.iter_mut().for_each(|value| *value /= total);
 }
 
 /// Draws an index with probability proportional to its weight.
@@ -123,10 +130,26 @@ impl Step {
         adapting: bool,
         ln_density: impl Fn(f64) -> f64,
     ) {
-        let change = self.width() * normal(rng);
-        let proposal = *value * change.exp();
-        let accepted =
-            proposal > SMALLEST && accept(rng, ln_density(proposal) - ln_density(*value) + change);
+        let proposal = self.propose(rng, *value);
+        let ln_ratio = ln_density(proposal) - ln_density(*value);
+        self.decide(rng, value, proposal, adapting, ln_ratio);
+    }
+
+    /// First half of `walk`, for callers that compute many densities at once.
+    pub fn propose(&self, rng: &mut impl Rng, value: f64) -> f64 {
+        value * (self.width() * normal(rng)).exp()
+    }
+
+    /// Second half of `walk`, given the log ratio of the densities.
+    pub fn decide(
+        &mut self,
+        rng: &mut impl Rng,
+        value: &mut f64,
+        proposal: f64,
+        adapting: bool,
+        ln_ratio: f64,
+    ) {
+        let accepted = proposal > SMALLEST && accept(rng, ln_ratio + (proposal / *value).ln());
         if accepted {
             *value = proposal;
         }

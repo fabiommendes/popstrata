@@ -25,16 +25,17 @@ comes from the seed.
 | :-- | --: | --: | --: |
 | Admixed, correlated | 300 | 0.010 to 0.011 | 0.009 to 0.010 |
 | Admixed, independent | 300 | 0.005 | 0.005 |
-| Single, correlated | 100 | 0.000 to 0.001 | 0.001 |
-| Single, independent | 100 | 0.001 to 0.002 | 0.000 to 0.001 |
+| Single, correlated | 100 | 0.000 to 0.001 | 0.000 |
+| Single, independent | 100 | 0.001 to 0.002 | 0.000 to 0.001, and 0.433 in a stuck chain |
 | Origin, no missing data | 100 | 0.001 | 0.001 |
 | Origin, 2% of missing alleles | 100 | 0.000 | 0.004 to 0.005 |
-| Admixed, weak structure | 100 | 0.022 to 0.025 | 0.029 to 0.068 |
-| Admixed, hint, weak structure | 100 | 0.059 to 0.079 | 0.094 to 0.116 |
+| Admixed, weak structure | 100 | 0.022 to 0.025 | 0.033 to 0.077 |
+| Admixed, hint, weak structure | 100 | 0.059 to 0.079 | 0.077 to 0.092 |
 | Single, hint, weak structure | 100 | 0.005 to 0.018 | 0.020 to 0.021 |
 
 In the first five rows, the two programs agree as well as two runs of the same
-program. Drift, concentration and likelihood agree too.
+program, except for a chain that got stuck (see below). Drift, concentration and
+likelihood agree too.
 
 The other rows differ:
 
@@ -45,9 +46,9 @@ The other rows differ:
   population, the exact mean of the similarity is 0.12. A sampler with the fixed
   steps of the paper gives 0.45 to 0.49. The error against the simulated
   ancestries is similar: 0.152 and not 0.143 to 0.148 in the single model, and
-  0.138 to 0.146 against 0.130 to 0.145 in the admixed one.
+  0.135 to 0.142 against 0.130 to 0.145 in the admixed one.
 - **Weak structure.** The posterior has several modes. Here popstrata is closer to
-  the simulated ancestries, with an error of 0.216 to 0.227 against 0.237 to
+  the simulated ancestries, with an error of 0.213 to 0.227 against 0.237 to
   0.240, but this is a single data set.
 
 ## Prior of the drift
@@ -63,8 +64,38 @@ strong structure the results are the same.
 With 200 loci, `ln_evidence` was highest at K = 3 for data with three populations,
 and at K = 1 for data without structure, for K from 1 to 5 and three seeds.
 
+## Stuck chains
+
+A chain can stay in a wrong mode until the end. With 40 seeds and 1,000
+iterations of burn-in, this happened in 5 runs of the single, independent model
+in one data set, and in none in another. STRUCTURE, with 3,000 iterations of
+burn-in, had none in both. In the single, correlated model, both programs had 2
+in the first data set. These runs have a much lower `ln_evidence`, so compare
+some seeds before you use a result.
+
 ## Speed
 
-With one thread, popstrata took about 60% of the time of STRUCTURE in the
-admixed models, 35% to 45% in the single ones, and 90% in the origin model. The
-gain with more threads was not measured in an idle machine yet.
+Total time with one thread, relative to STRUCTURE, in the runs of the table
+above:
+
+| Model | popstrata / STRUCTURE |
+| :-- | --: |
+| Admixed, correlated | 0.34 |
+| Admixed, independent | 0.18 |
+| Single | 0.26 to 0.28 |
+| Origin | 0.48 to 0.55 |
+| Admixed, weak structure | 0.32 |
+| Hint | 0.25 to 0.35 |
+
+Time of one iteration with more threads, in milliseconds, for three populations
+and 5,000 loci (Ryzen 5 3600, 6 cores):
+
+| Individuals | 1 thread | 2 | 4 | 12 |
+| --: | --: | --: | --: | --: |
+| 500 | 29 | 17 | 16 | 15 |
+| 2,000 | 94 | 58 | 44 | 29 |
+
+Other programs kept all processors busy during these measurements, so expect
+different gains in an idle machine. To run several seeds, start one
+process for each seed with `--threads 1`: it uses the processors better than one
+run with many threads.

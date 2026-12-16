@@ -5,10 +5,11 @@
 
 use rand::Rng;
 
+use crate::batch::LnRisingSum;
 use crate::config::{self, Ancestry};
 use crate::frequencies::draw_pair;
 use crate::random::{Step, accept, draw_dirichlet, normal};
-use crate::special::{ln_dirichlet_multinomial, ln_gamma_density, ln_rising};
+use crate::special::{ln_dirichlet_multinomial, ln_gamma_density};
 
 /// Metropolis updates of each parameter in an iteration. They are cheap
 /// compared with the update of the individuals.
@@ -178,11 +179,13 @@ impl Concentrations {
             if value >= max {
                 return f64::NEG_INFINITY;
             }
-            let shapes = std::iter::repeat_n(value, populations);
-            let of_individual = |&individual: &usize| {
-                ln_dirichlet_multinomial(shapes.clone(), row(copies, individual, populations))
-            };
-            members.ungrouped.iter().map(of_individual).sum()
+            let (mut shares, mut totals) = (LnRisingSum::default(), LnRisingSum::default());
+            for &individual in &members.ungrouped {
+                let copies = row(copies, individual, populations);
+                copies.iter().for_each(|&n| shares.add(value, n));
+                totals.add(value * populations as f64, copies.iter().sum());
+            }
+            shares.finish() - totals.finish()
         };
         let mut value = self.overall[0];
         self.steps[0].walk(rng, &mut value, adapting, ln_density);
@@ -269,14 +272,13 @@ fn ln_shares<'a>(
     population: usize,
 ) -> impl Fn(f64, f64) -> f64 + 'a {
     move |shape, others| {
-        members
-            .iter()
-            .map(|&individual| {
-                let copies = row(copies, individual, populations);
-                ln_rising(shape, copies[population])
-                    - ln_rising(shape + others, copies.iter().sum())
-            })
-            .sum()
+        let (mut shares, mut totals) = (LnRisingSum::default(), LnRisingSum::default());
+        for &individual in members {
+            let copies = row(copies, individual, populations);
+            shares.add(shape, copies[population]);
+            totals.add(shape + others, copies.iter().sum());
+        }
+        shares.finish() - totals.finish()
     }
 }
 

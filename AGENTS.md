@@ -26,7 +26,10 @@ implementação dos modelos do programa STRUCTURE **a partir dos artigos**.
    código do amostrador.
 4. O resultado depende só da semente, e não do número de threads. Cada unidade
    de trabalho paralelo cria a própria sequência com `random::stream`.
-5. Fora do escopo por enquanto: modelo de ligação e alelos recessivos.
+5. O vetor vem da autovetorização dos laços de `src/batch.rs`, sem `unsafe` e sem
+   instruções próprias de um processador. Não use FMA: o resultado mudaria de um
+   processador para outro.
+6. Fora do escopo por enquanto: modelo de ligação e alelos recessivos.
 
 ## Comandos
 
@@ -46,6 +49,8 @@ src/config.rs        configuração em TOML e validação
 src/genotypes.rs     matriz de genótipos; leitura de .bed, .csv e .tsv
 src/groups.rs        grupos dos indivíduos
 src/chain.rs         cadeia de Markov: uma iteração e a atualização dos indivíduos
+src/likelihood.rs    frequências dos alelos de um indivíduo, em lotes
+src/batch.rs         laços vetorizados: logaritmos, produtos e números aleatórios
 src/ancestry.rs      priors da ancestralidade (concentração, proporções, similaridade)
 src/frequencies.rs   frequências alélicas, população ancestral e deriva
 src/report.rs        resumos das amostras e arquivos de saída

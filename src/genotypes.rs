@@ -21,14 +21,16 @@ pub struct Genotypes {
     pub loci: Vec<Locus>,
     /// Number of allele copies of each individual at each locus.
     pub ploidy: usize,
-    /// Allele codes by individual, locus and copy.
+    /// Allele codes by individual, copy and locus.
     codes: Vec<u8>,
     /// Position of the first allele of each locus in a list of all alleles.
-    offsets: Vec<usize>,
+    offsets: Vec<u32>,
 }
 
 impl Genotypes {
     /// Creates the matrix, and drops the alleles that nobody carries.
+    ///
+    /// The codes are by individual, locus and copy.
     pub fn new(
         individuals: Vec<String>,
         mut loci: Vec<Locus>,
@@ -44,11 +46,17 @@ impl Genotypes {
         drop_unused_alleles(&mut loci, &mut codes, ploidy);
         let offsets = loci
             .iter()
-            .scan(0, |next, locus| {
+            .scan(0_u32, |next, locus| {
                 let offset = *next;
-                *next += locus.alleles.len();
+                *next += locus.alleles.len() as u32;
                 Some(offset)
             })
+            .collect();
+        // The sampler reads one copy of the genome at a time.
+        let codes = codes
+            .chunks_exact(loci.len() * ploidy)
+            .flat_map(|row| (0..ploidy).flat_map(|copy| row[copy..].iter().step_by(ploidy)))
+            .copied()
             .collect();
         Ok(Self { individuals, loci, ploidy, codes, offsets })
     }
@@ -65,13 +73,24 @@ impl Genotypes {
         .with_context(|| format!("cannot read the genotypes from {}", path.display()))
     }
 
-    /// Allele codes of one individual, locus by locus.
-    pub fn of(&self, individual: usize) -> &[u8] {
-        let width = self.loci.len() * self.ploidy;
-        &self.codes[individual * width..][..width]
+    /// Allele codes of one copy of the genome of an individual.
+    pub fn copy(&self, individual: usize, copy: usize) -> &[u8] {
+        let loci = self.loci.len();
+        &self.codes[(individual * self.ploidy + copy) * loci..][..loci]
     }
 
-    pub fn offsets(&self) -> &[usize] {
+    /// Iterates over the observed alleles of an individual, as positions in
+    /// the list of all alleles.
+    pub fn alleles(&self, individual: usize) -> impl Iterator<Item = usize> + '_ {
+        (0..self.ploidy).flat_map(move |copy| {
+            let codes = self.copy(individual, copy).iter().zip(&self.offsets);
+            let observed = codes.filter(|&(&code, _)| code != MISSING);
+            observed.map(|(&code, &offset)| offset as usize + usize::from(code))
+        })
+    }
+
+    /// Position of the first allele of each locus in a list of all alleles.
+    pub fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
@@ -84,12 +103,7 @@ impl Genotypes {
     pub fn allele_counts(&self) -> Vec<u32> {
         let mut counts = vec![0; self.num_alleles()];
         for individual in 0..self.individuals.len() {
-            let copies = self.of(individual).chunks_exact(self.ploidy);
-            for (copies, offset) in copies.zip(&self.offsets) {
-                for &code in copies.iter().filter(|&&code| code != MISSING) {
-                    counts[offset + usize::from(code)] += 1;
-                }
-            }
+            self.alleles(individual).for_each(|allele| counts[allele] += 1);
         }
         counts
     }
@@ -269,9 +283,9 @@ mod tests {
         let data = read_str("individual,a,b\nx,C/T,120/124\ny,T/T,\nz,./C,122/120\n").unwrap();
         assert_eq!(data.individuals, ["x", "y", "z"]);
         assert_eq!(data.loci[1].alleles, ["120", "124", "122"]);
-        assert_eq!(data.of(0), [0, 1, 0, 1]);
-        assert_eq!(data.of(1), [1, 1, MISSING, MISSING]);
-        assert_eq!(data.of(2), [MISSING, 0, 2, 0]);
+        assert_eq!(data.codes[0..][..4], [0, 0, 1, 1]);
+        assert_eq!(data.codes[4..][..4], [1, MISSING, 1, MISSING]);
+        assert_eq!(data.codes[8..][..4], [MISSING, 2, 0, 0]);
         assert_eq!(data.offsets(), [0, 2]);
         assert_eq!(data.allele_counts(), [2, 3, 2, 1, 1]);
     }
@@ -292,9 +306,9 @@ mod tests {
         // r1: AA, AG, missing. r2: TT for everybody.
         fs::write(&path, [0x6c, 0x1b, 0x01, 0b01_10_00, 0b11_11_11]).unwrap();
         let data = Genotypes::read(&path).unwrap();
-        assert_eq!(data.of(0), [0, 0, 0, 0]);
-        assert_eq!(data.of(1), [0, 1, 0, 0]);
-        assert_eq!(data.of(2), [MISSING, MISSING, 0, 0]);
+        assert_eq!(data.codes[0..][..4], [0, 0, 0, 0]);
+        assert_eq!(data.codes[4..][..4], [0, 0, 1, 0]);
+        assert_eq!(data.codes[8..][..4], [MISSING, 0, MISSING, 0]);
         assert_eq!(data.loci[1].alleles, ["T"]);
     }
 }

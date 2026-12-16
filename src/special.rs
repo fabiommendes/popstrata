@@ -59,32 +59,6 @@ fn stirling_tail(x: f64) -> f64 {
     inverse * (1.0 / 12.0 - square * (1.0 / 360.0 - square * (1.0 / 1260.0 - square / 1680.0)))
 }
 
-/// A product of many small factors, kept as a logarithm plus a remainder.
-///
-/// It takes one logarithm per hundreds of factors.
-#[derive(Clone, Copy, Debug)]
-pub struct LnProduct {
-    ln: f64,
-    factor: f64,
-}
-
-impl LnProduct {
-    pub const ONE: Self = Self { ln: 0.0, factor: 1.0 };
-
-    #[inline]
-    pub fn multiply(&mut self, factor: f64) {
-        self.factor *= factor;
-        if self.factor < 1e-200 {
-            self.ln += self.factor.ln();
-            self.factor = 1.0;
-        }
-    }
-
-    pub fn ln(self) -> f64 {
-        self.ln + self.factor.ln()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,12 +83,5 @@ mod tests {
                 assert_close(ln_rising(x, n), expected, 1e-12);
             }
         }
-    }
-
-    #[test]
-    fn products_do_not_underflow() {
-        let mut product = LnProduct::ONE;
-        (0..1000).for_each(|_| product.multiply(1e-40));
-        assert_close(product.ln(), 1000.0 * 1e-40_f64.ln(), 1e-12);
     }
 }

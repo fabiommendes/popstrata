@@ -5,16 +5,20 @@ use rand::{Rng, RngExt};
 use rayon::prelude::*;
 
 use crate::ancestry::{AncestryPrior, Members};
+use crate::batch::{BATCH, Batch, LnProduct, Uniforms, vectorize};
 use crate::config::{Config, GroupRole, LearnFrom};
 use crate::frequencies::Frequencies;
-use crate::genotypes::{Genotypes, MISSING};
+use crate::genotypes::Genotypes;
 use crate::groups::Groups;
+use crate::likelihood::{AlleleTable, Alleles};
 use crate::random::{Purpose, accept, draw_dirichlet, draw_index, normalize_ln, stream};
-use crate::special::LnProduct;
 
 /// Iterations between two attempts to replace the whole ancestry of the
 /// admixed individuals. It lets them jump between populations.
 const JUMP_EVERY: u64 = 10;
+
+/// Cells of a table of alleles and populations in one unit of parallel work.
+const CELLS_PER_PART: usize = 8192;
 
 /// Part of the run that an iteration belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +73,11 @@ pub struct Chain<'a> {
     shares: Vec<f64>,
     origin_probabilities: Vec<f64>,
     ln_likelihoods: Vec<f64>,
+    /// The allele frequencies, in the layout that the updates read.
+    table: AlleleTable,
+    /// Allele copies of each block of individuals. They are only kept to avoid
+    /// an allocation in each iteration.
+    partial_copies: Vec<Vec<u32>>,
 }
 
 /// What the groups say about one individual.
@@ -206,6 +215,8 @@ impl<'a> Chain<'a> {
             shares: vec![0.0; count * populations],
             origin_probabilities: vec![0.0; count * per_individual],
             ln_likelihoods: vec![0.0; count],
+            table: AlleleTable::new(genotypes, populations),
+            partial_copies: Vec::new(),
         };
         chain.start();
         Ok(chain)
@@ -215,6 +226,8 @@ impl<'a> Chain<'a> {
     fn start(&mut self) {
         let is_single = matches!(self.ancestry_prior, AncestryPrior::Single(_));
         let populations = self.populations;
+        let mut uniform = AlleleTable::new(self.genotypes, populations);
+        uniform.update(self.genotypes, &vec![1.0; self.allele_copies.len()]);
         for (index, individual) in self.individuals.iter().enumerate() {
             let mut rng = stream(self.seed, Purpose::Start, 0, index);
             let mut shares = vec![1.0 / populations as f64; populations];
@@ -226,10 +239,9 @@ impl<'a> Chain<'a> {
                 shares.fill(0.0);
                 shares[population] = 1.0;
             }
-            let uniform = vec![1.0; self.allele_copies.len()];
             let copies = &mut self.copies[index * populations..][..populations];
             let sources =
-                Sources { genotypes: self.genotypes, populations, index, frequencies: &uniform };
+                Sources { genotypes: self.genotypes, populations, index, table: &uniform };
             sources.draw(
                 &mut rng,
                 &shares,
@@ -258,9 +270,10 @@ impl<'a> Chain<'a> {
 
     fn update_individuals(&mut self) {
         let Self { genotypes, populations, seed, iteration, .. } = *self;
+        self.table.update(genotypes, self.frequencies.values());
         let context = Context {
             genotypes,
-            frequencies: self.frequencies.values(),
+            table: &self.table,
             ancestry_prior: &self.ancestry_prior,
             origins: self.origins.as_ref(),
             jump: iteration.is_multiple_of(JUMP_EVERY),
@@ -281,15 +294,17 @@ impl<'a> Chain<'a> {
         };
         let cells = self.allele_copies.len();
 
-        let parts: Vec<Vec<u32>> = self
-            .copies
+        self.partial_copies.resize(individuals.len().div_ceil(block), Vec::new());
+        self.copies
             .par_chunks_mut(block * populations)
             .zip(self.shares.par_chunks_mut(block * populations))
             .zip(origin_probabilities.par_chunks_mut(block * per_individual))
             .zip(self.ln_likelihoods.par_chunks_mut(block))
+            .zip(&mut self.partial_copies)
             .enumerate()
-            .map(|(part, (((copies, shares), origins), ln_likelihoods))| {
-                let mut allele_copies = vec![0; cells];
+            .for_each(|(part, ((((copies, shares), origins), ln_likelihoods), allele_copies))| {
+                allele_copies.clear();
+                allele_copies.resize(cells, 0);
                 let rows = copies
                     .chunks_exact_mut(populations)
                     .zip(shares.chunks_exact_mut(populations))
@@ -299,7 +314,7 @@ impl<'a> Chain<'a> {
                     let index = part * block + position;
                     let individual = individuals[index];
                     let mut rng = stream(seed, Purpose::Individuals, iteration, index);
-                    let allele_copies = individual.informative.then_some(&mut allele_copies);
+                    let allele_copies = individual.informative.then_some(&mut *allele_copies);
                     *ln_likelihood = context.update(
                         &mut rng,
                         index,
@@ -310,12 +325,16 @@ impl<'a> Chain<'a> {
                         allele_copies.map(Vec::as_mut_slice),
                     );
                 }
-                allele_copies
-            })
-            .collect();
+            });
 
-        self.allele_copies.par_iter_mut().with_min_len(4096).enumerate().for_each(|(cell, sum)| {
-            *sum = parts.iter().map(|part| part[cell]).sum();
+        let partial_copies = &self.partial_copies;
+        let parts = self.allele_copies.par_chunks_mut(CELLS_PER_PART).enumerate();
+        parts.for_each(|(index, sums)| {
+            sums.fill(0);
+            for copies in partial_copies {
+                let copies = &copies[index * CELLS_PER_PART..][..sums.len()];
+                sums.iter_mut().zip(copies).for_each(|(sum, n)| *sum += n);
+            }
         });
     }
 
@@ -360,7 +379,7 @@ impl<'a> Chain<'a> {
 /// What the update of one individual reads from the chain.
 struct Context<'a> {
     genotypes: &'a Genotypes,
-    frequencies: &'a [f64],
+    table: &'a AlleleTable,
     ancestry_prior: &'a AncestryPrior,
     origins: Option<&'a Origins>,
     jump: bool,
@@ -385,24 +404,26 @@ impl Context<'_> {
             genotypes: self.genotypes,
             populations: copies.len(),
             index,
-            frequencies: self.frequencies,
+            table: self.table,
         };
         match (self.ancestry_prior, individual.home, self.origins) {
             (prior, Some(home), Some(possible)) => {
                 let possible: Vec<Origin> = possible.of(home).collect();
                 sources.ln_origins(home, &possible, origins);
+                let ln_joint = origins.to_vec();
                 normalize_ln(origins);
-                let origin = &possible[draw_index(rng, origins)];
+                let chosen = draw_index(rng, origins);
+                let origin = &possible[chosen];
                 shares.fill(0.0);
                 shares[home] = 1.0 - origin.share;
                 if let Some((other, _)) = origin.migrant {
                     shares[other] = origin.share;
                 }
-                let ln_likelihood = sources.draw_origins(rng, home, origin, copies, allele_copies);
+                sources.draw_origins(rng, home, origin, copies, allele_copies);
                 if matches!(prior, AncestryPrior::Single(_)) {
                     copies.iter_mut().for_each(|n| *n = u32::from(*n > 0));
                 }
-                ln_likelihood
+                ln_joint[chosen] - origin.prior.ln()
             }
             (AncestryPrior::Admixed(prior), ..) => {
                 let shapes = prior.of(individual.hint);
@@ -441,40 +462,33 @@ impl Context<'_> {
 /// Case of `Sources::migrant_weights` where all alleles come from the migrant.
 const ALL_MIGRANT: usize = 3;
 
-/// The observed alleles of a locus, as positions in the list of all alleles.
-#[derive(Clone, Copy, Debug)]
-struct Genotype {
-    first: Option<usize>,
-    second: Option<usize>,
-}
-
-impl Genotype {
-    fn new(mut alleles: impl Iterator<Item = usize>) -> Self {
-        Self { first: alleles.next(), second: alleles.next() }
-    }
-
-    fn alleles(self) -> impl Iterator<Item = usize> {
-        self.first.into_iter().chain(self.second)
-    }
-}
-
 /// The alleles of one individual and their frequencies in each population.
 struct Sources<'a> {
     genotypes: &'a Genotypes,
     populations: usize,
     index: usize,
-    frequencies: &'a [f64],
+    table: &'a AlleleTable,
 }
 
 impl Sources<'_> {
-    /// Iterates over the copies of each locus, as positions in the list of all
-    /// alleles.
-    fn loci(&self) -> impl Iterator<Item = impl Iterator<Item = usize> + '_> + '_ {
-        let copies = self.genotypes.of(self.index).chunks_exact(self.genotypes.ploidy);
-        copies.zip(self.genotypes.offsets()).map(|(copies, offset)| {
-            let observed = copies.iter().filter(|&&code| code != MISSING);
-            observed.map(move |&code| offset + usize::from(code))
-        })
+    /// Calls a function with the alleles of each batch and their frequencies
+    /// in each population.
+    #[inline(always)]
+    fn for_each_batch(&self, mut f: impl FnMut(&Alleles, &mut [Batch])) {
+        let mut alleles = Alleles::default();
+        let mut frequencies = vec![[0.0; BATCH]; self.populations];
+        for batch in 0..self.genotypes.loci.len().div_ceil(BATCH) {
+            for copy in 0..self.genotypes.ploidy {
+                vectorize(
+                    #[inline(always)]
+                    || {
+                        alleles.read(self.genotypes, self.index, copy, batch);
+                        self.table.read(batch, &alleles, 1.0, &mut frequencies);
+                        f(&alleles, &mut frequencies);
+                    },
+                );
+            }
+        }
     }
 
     /// Draws the population that each allele copy comes from.
@@ -487,76 +501,143 @@ impl Sources<'_> {
         copies: &mut [u32],
         mut allele_copies: Option<&mut [u32]>,
     ) -> f64 {
-        let populations = shares.len();
-        let last = populations - 1;
+        let populations = self.populations;
         let mut likelihood = LnProduct::ONE;
-        let mut cumulative = vec![0.0; populations];
-        copies.fill(0);
-        for locus in self.loci() {
-            let mut previous = usize::MAX;
-            for allele in locus {
-                let start = allele * populations;
-                if allele != previous {
-                    let mut sum = 0.0;
-                    let frequencies = &self.frequencies[start..][..populations];
-                    for ((total, f), q) in cumulative.iter_mut().zip(frequencies).zip(shares) {
-                        sum += f * q;
-                        *total = sum;
+        let mut uniforms = Uniforms::new(rng);
+        // Allele copies that come from this population or from one after it.
+        let mut from = vec![0; populations + 1];
+        self.for_each_batch(
+            #[inline(always)]
+            |alleles, frequencies| {
+                // Replaces the frequencies with the probability that the allele
+                // comes from this population or from one before it.
+                let mut totals = [0.0; BATCH];
+                for (frequencies, &share) in frequencies.iter_mut().zip(shares) {
+                    let share = share as f32;
+                    for i in 0..BATCH {
+                        totals[i] += frequencies[i] * share;
                     }
-                    previous = allele;
+                    *frequencies = totals;
                 }
-                let total = cumulative[last];
-                likelihood.multiply(total);
-                let point = rng.random::<f64>() * total;
-                let source: usize =
-                    cumulative[..last].iter().map(|&sum| usize::from(sum <= point)).sum();
-                copies[source] += 1;
-                if let Some(allele_copies) = &mut allele_copies {
-                    allele_copies[start + source] += 1;
+                likelihood.multiply(&totals);
+
+                let mut points = [0.0; BATCH];
+                uniforms.fill(&mut points);
+                points.iter_mut().zip(&totals).for_each(|(point, total)| *point *= total);
+
+                // Cell of each allele and source in the table of allele copies.
+                let mut cells = alleles.cells.map(|allele| allele * populations as u32);
+                from[0] += alleles.observed.iter().sum::<u32>();
+                for (cumulative, from) in frequencies.iter().zip(&mut from[1..populations]) {
+                    let mut count = 0;
+                    for i in 0..BATCH {
+                        let is_after = u32::from(cumulative[i] <= points[i]);
+                        cells[i] += is_after;
+                        count += is_after & alleles.observed[i];
+                    }
+                    *from += count;
                 }
-            }
+                if let Some(allele_copies) = allele_copies.as_deref_mut() {
+                    for (&cell, &observed) in cells.iter().zip(&alleles.observed) {
+                        allele_copies[cell as usize] += observed;
+                    }
+                }
+            },
+        );
+        for (copies, from) in copies.iter_mut().zip(from.windows(2)) {
+            *copies = from[0] - from[1];
         }
         likelihood.ln()
     }
 
     fn ln_likelihood(&self, shares: &[f64]) -> f64 {
-        let populations = shares.len();
         let mut likelihood = LnProduct::ONE;
-        for allele in self.loci().flatten() {
-            let frequencies = &self.frequencies[allele * populations..][..populations];
-            likelihood.multiply(frequencies.iter().zip(shares).map(|(f, q)| f * q).sum());
-        }
+        self.for_each_batch(
+            #[inline(always)]
+            |_, frequencies| {
+                let mut totals = [0.0; BATCH];
+                for (frequencies, &share) in frequencies.iter().zip(shares) {
+                    let share = share as f32;
+                    totals.iter_mut().zip(frequencies).for_each(|(sum, f)| *sum += f * share);
+                }
+                likelihood.multiply(&totals);
+            },
+        );
         likelihood.ln()
     }
 
     /// Log likelihood of an individual that comes from each population.
     fn ln_populations(&self, out: &mut [f64]) {
-        let populations = out.len();
-        let mut likelihoods = vec![LnProduct::ONE; populations];
-        for allele in self.loci().flatten() {
-            let frequencies = &self.frequencies[allele * populations..][..populations];
-            likelihoods.iter_mut().zip(frequencies).for_each(|(product, &f)| product.multiply(f));
+        let mut likelihoods = vec![LnProduct::ONE; self.populations];
+        self.for_each_batch(
+            #[inline(always)]
+            |_, frequencies| {
+                for (product, frequencies) in likelihoods.iter_mut().zip(frequencies) {
+                    product.multiply(frequencies);
+                }
+            },
+        );
+        out.iter_mut().zip(&likelihoods).for_each(|(out, product)| *out = product.ln());
+    }
+
+    /// Calls a function with the alleles of each batch of genotypes and the
+    /// frequencies of both alleles in each population.
+    ///
+    /// The second allele of haploid data is missing.
+    #[inline(always)]
+    fn for_each_genotype_batch(&self, mut f: impl FnMut(&[Alleles; 2], &[Vec<Batch>; 2])) {
+        let mut alleles = [Alleles::default(), Alleles::default()];
+        let mut frequencies = [0, 1].map(|_| vec![[1.0; BATCH]; self.populations]);
+        for batch in 0..self.genotypes.loci.len().div_ceil(BATCH) {
+            vectorize(
+                #[inline(always)]
+                || {
+                    for copy in 0..self.genotypes.ploidy {
+                        alleles[copy].read(self.genotypes, self.index, copy, batch);
+                        self.table.read(batch, &alleles[copy], 1.0, &mut frequencies[copy]);
+                    }
+                    f(&alleles, &frequencies);
+                },
+            );
         }
-        out.iter_mut().zip(likelihoods).for_each(|(out, product)| *out = product.ln());
     }
 
     /// Log of the prior times the likelihood of each possible ancestry.
     fn ln_origins(&self, home: usize, possible: &[Origin], out: &mut [f64]) {
         let mut likelihoods = vec![LnProduct::ONE; possible.len()];
-        for locus in self.loci() {
-            let locus = Genotype::new(locus);
-            for (product, origin) in likelihoods.iter_mut().zip(possible) {
-                product.multiply(self.migrant_weights(home, origin, locus).iter().sum());
-            }
-        }
+        self.for_each_genotype_batch(
+            #[inline(always)]
+            |_, [first, second]| {
+                for (product, origin) in likelihoods.iter_mut().zip(possible) {
+                    let other = origin.migrant.map_or(home, |(other, _)| other);
+                    let (a, b) = (&first[home], &second[home]);
+                    let (c, d) = (&first[other], &second[other]);
+                    let mut weights = [0.0; BATCH];
+                    match origin.migrant {
+                        None | Some((_, 0)) => {
+                            for i in 0..BATCH {
+                                weights[i] = c[i] * d[i];
+                            }
+                        }
+                        Some(_) => {
+                            let share = origin.share as f32;
+                            for i in 0..BATCH {
+                                weights[i] = (1.0 - 2.0 * share) * a[i] * b[i]
+                                    + share * c[i] * b[i]
+                                    + share * a[i] * d[i];
+                            }
+                        }
+                    }
+                    product.multiply(&weights);
+                }
+            },
+        );
         for ((out, product), origin) in out.iter_mut().zip(likelihoods).zip(possible) {
             *out = product.ln() + origin.prior.ln();
         }
     }
 
     /// Draws the source of the alleles of an individual with a known home.
-    ///
-    /// It returns the log likelihood.
     fn draw_origins(
         &self,
         rng: &mut impl Rng,
@@ -564,65 +645,55 @@ impl Sources<'_> {
         origin: &Origin,
         copies: &mut [u32],
         mut allele_copies: Option<&mut [u32]>,
-    ) -> f64 {
-        let populations = copies.len();
+    ) {
         let other = origin.migrant.map_or(home, |(other, _)| other);
-        let mut likelihood = LnProduct::ONE;
         copies.fill(0);
-        for locus in self.loci() {
-            let locus = Genotype::new(locus);
-            let weights = self.migrant_weights(home, origin, locus);
-            likelihood.multiply(weights.iter().sum());
-            let chosen = draw_index(rng, &weights);
-            for (position, allele) in locus.alleles().enumerate() {
-                let is_migrant = chosen == ALL_MIGRANT || chosen == position + 1;
-                let source = if is_migrant { other } else { home };
-                copies[source] += 1;
-                if let Some(allele_copies) = &mut allele_copies {
-                    allele_copies[allele * populations + source] += 1;
+        self.for_each_genotype_batch(|alleles, [first, second]| {
+            for i in 0..BATCH {
+                let of = |population: usize| {
+                    [first[population][i], second[population][i]].map(f64::from)
+                };
+                let chosen = draw_index(rng, &migrant_weights(origin, of(home), of(other)));
+                for (position, alleles) in alleles.iter().enumerate() {
+                    let is_migrant = chosen == ALL_MIGRANT || chosen == position + 1;
+                    let source = if is_migrant { other } else { home };
+                    copies[source] += alleles.observed[i];
+                    if let Some(allele_copies) = &mut allele_copies {
+                        let cell = alleles.cells[i] as usize * self.populations + source;
+                        allele_copies[cell] += alleles.observed[i];
+                    }
                 }
             }
-        }
-        likelihood.ln()
-    }
-
-    /// Probability of a genotype in each case: no allele comes from the
-    /// migrant, only the first one, only the second one, or all of them.
-    ///
-    /// The alleles of a genotype come from different parents. If the migrant
-    /// is an ancestor, and not the individual, only one of the parents can
-    /// descend from it.
-    fn migrant_weights(&self, home: usize, origin: &Origin, genotype: Genotype) -> [f64; 4] {
-        let populations = self.populations;
-        let frequency =
-            |allele: usize, source: usize| self.frequencies[allele * populations + source];
-        let Genotype { first, second } = genotype;
-        let Some((other, generation)) = origin.migrant else {
-            return [genotype.alleles().map(|a| frequency(a, home)).product(), 0.0, 0.0, 0.0];
-        };
-        if generation == 0 {
-            return [0.0, 0.0, 0.0, genotype.alleles().map(|a| frequency(a, other)).product()];
-        }
-        match (first, second) {
-            (Some(a), Some(b)) => [
-                (1.0 - 2.0 * origin.share) * frequency(a, home) * frequency(b, home),
-                origin.share * frequency(a, other) * frequency(b, home),
-                origin.share * frequency(a, home) * frequency(b, other),
-                0.0,
-            ],
-            (Some(a), None) => {
-                let home = (1.0 - origin.share) * frequency(a, home);
-                [home, origin.share * frequency(a, other), 0.0, 0.0]
-            }
-            _ => [1.0, 0.0, 0.0, 0.0],
-        }
+        });
     }
 
     /// Counts all alleles of the individual as copies from one population.
     fn count(&self, population: usize, allele_copies: &mut [u32]) {
         let populations = self.populations;
-        for allele in self.loci().flatten() {
+        for allele in self.genotypes.alleles(self.index) {
             allele_copies[allele * populations + population] += 1;
         }
+    }
+}
+
+/// Probability of a genotype in each case: no allele comes from the migrant,
+/// only the first one, only the second one, or all of them.
+///
+/// The arguments have the frequency of both alleles in the population of the
+/// individual and in that of the migrant, which is one for a missing allele.
+///
+/// The alleles of a genotype come from different parents. If the migrant is an
+/// ancestor, and not the individual, only one of the parents can descend from
+/// it.
+fn migrant_weights(origin: &Origin, home: [f64; 2], other: [f64; 2]) -> [f64; 4] {
+    match origin.migrant {
+        None => [home[0] * home[1], 0.0, 0.0, 0.0],
+        Some((_, 0)) => [0.0, 0.0, 0.0, other[0] * other[1]],
+        Some(_) => [
+            (1.0 - 2.0 * origin.share) * home[0] * home[1],
+            origin.share * other[0] * home[1],
+            origin.share * home[0] * other[1],
+            0.0,
+        ],
     }
 }

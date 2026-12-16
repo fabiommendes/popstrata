@@ -5,16 +5,17 @@ use std::ops::Range;
 use rand::{Rng, RngExt};
 use rayon::prelude::*;
 
+use crate::batch::{LnRisingSum, ln_rising_each};
 use crate::config::{self, FrequencyModel};
 use crate::genotypes::Genotypes;
 use crate::random::{Purpose, Step, accept, draw_dirichlet, normal, stream};
-use crate::special::ln_rising;
 
 /// Loci in one unit of parallel work. The random streams depend on it.
 const LOCI_PER_BLOCK: usize = 256;
 
-/// A frequency is never zero, so that the likelihood is never zero.
-const SMALLEST: f64 = 1e-100;
+/// A frequency is never zero, so that the likelihood is never zero. Smaller
+/// values have the same effect as this one, which fits in a `f32`.
+const SMALLEST: f64 = 1e-30;
 
 #[derive(Clone, Debug)]
 pub struct Frequencies {
@@ -46,8 +47,9 @@ struct Block {
 }
 
 impl Block {
-    fn alleles(&self) -> usize {
-        self.loci.iter().map(Range::len).sum()
+    /// Alleles of all loci of the block.
+    fn alleles(&self) -> Range<usize> {
+        self.loci[0].start..self.loci[self.loci.len() - 1].end
     }
 }
 
@@ -59,9 +61,9 @@ impl Frequencies {
         settings: &config::Frequencies,
     ) -> Self {
         let total = genotypes.num_alleles();
-        let ends = genotypes.offsets().iter().skip(1).copied().chain([total]);
-        let loci: Vec<Range<usize>> =
-            genotypes.offsets().iter().zip(ends).map(|(&start, end)| start..end).collect();
+        let starts = genotypes.offsets().iter().map(|&start| start as usize);
+        let ends = starts.clone().skip(1).chain([total]);
+        let loci: Vec<Range<usize>> = starts.zip(ends).map(|(start, end)| start..end).collect();
         let ancestral = (model == FrequencyModel::Correlated)
             .then(|| Ancestral::new(&genotypes.allele_counts(), &loci, populations, settings));
         Self {
@@ -100,50 +102,68 @@ impl Frequencies {
     /// than updates that depend on the current frequencies, as the drift and
     /// the frequencies are strongly correlated.
     pub fn update(&mut self, counts: &[u32], seed: u64, iteration: u64, adapting: bool) {
-        if let Some(ancestral) = &mut self.ancestral {
-            ancestral.update_values(
-                counts,
-                &self.blocks,
-                self.allele_prior,
-                seed,
-                iteration,
-                adapting,
-            );
-        }
-        self.draw(counts, seed, iteration);
-    }
+        let Self { populations, allele_prior, values, ancestral, blocks } = self;
+        let populations = *populations;
+        let values = split(values, blocks, populations);
+        let Some(ancestral) = ancestral else {
+            values.into_par_iter().enumerate().for_each(|(index, (block, values))| {
+                let mut rng = stream(seed, Purpose::Loci, iteration, index);
+                draw(&mut rng, block, counts, populations, |_, _| *allele_prior, values);
+            });
+            return;
+        };
 
-    fn draw(&mut self, counts: &[u32], seed: u64, iteration: u64) {
-        let populations = self.populations;
-        let ancestral = self.ancestral.as_ref();
-        let sizes: Vec<f64> = self
-            .ancestral
-            .iter()
-            .flat_map(|a| a.drift.iter().copied().map(size_from_drift))
-            .collect();
-        let blocks = split(&mut self.values, &self.blocks, populations);
-        blocks.into_par_iter().enumerate().for_each(|(index, (block, mut values))| {
-            // The blocks of `update_values` use the even units.
-            let mut rng = stream(seed, Purpose::Loci, iteration, 2 * index + 1);
-            let mut draw = Vec::new();
-            for alleles in &block.loci {
-                let locus;
-                (locus, values) = values.split_at_mut(alleles.len() * populations);
-                draw.resize(alleles.len(), 0.0);
-                for population in 0..populations {
-                    let shapes = alleles.clone().map(|allele| {
-                        let prior = ancestral.map_or(self.allele_prior, |ancestral| {
-                            ancestral.values[allele] * sizes[population]
-                        });
-                        prior + f64::from(counts[allele * populations + population])
-                    });
-                    draw_dirichlet(&mut rng, shapes, &mut draw);
-                    for (allele, &value) in draw.iter().enumerate() {
-                        locus[allele * populations + population] = value.max(SMALLEST);
-                    }
-                }
+        let sizes: Vec<f64> = ancestral.drift.iter().copied().map(size_from_drift).collect();
+        let prior = AncestralPrior { sizes, allele_prior: *allele_prior };
+        let width = ancestral.step.width();
+        let (accepted, proposals) = values
+            .into_par_iter()
+            .zip(split(&mut ancestral.values, blocks, 1))
+            .enumerate()
+            .map(|(index, ((block, values), (_, ancestral)))| {
+                let mut rng = stream(seed, Purpose::Loci, iteration, index);
+                let result = prior.update_block(&mut rng, block, counts, width, ancestral);
+                let start = block.alleles().start;
+                let shape = |allele: usize, population: usize| {
+                    ancestral[allele - start] * prior.sizes[population]
+                };
+                draw(&mut rng, block, counts, populations, shape, values);
+                result
+            })
+            .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        if adapting && proposals > 0 {
+            ancestral.step.adapt(f64::from(accepted) / f64::from(proposals));
+        }
+    }
+}
+
+/// Draws the frequencies of all populations in a block.
+///
+/// `prior` gives the shape of the Dirichlet prior for an allele and a
+/// population.
+fn draw(
+    rng: &mut impl Rng,
+    block: &Block,
+    counts: &[u32],
+    populations: usize,
+    prior: impl Fn(usize, usize) -> f64,
+    mut values: &mut [f64],
+) {
+    let mut draw = Vec::new();
+    for alleles in &block.loci {
+        let locus;
+        (locus, values) = values.split_at_mut(alleles.len() * populations);
+        draw.resize(alleles.len(), 0.0);
+        for population in 0..populations {
+            let shapes = alleles.clone().map(|allele| {
+                let count = counts[allele * populations + population];
+                prior(allele, population) + f64::from(count)
+            });
+            draw_dirichlet(rng, shapes, &mut draw);
+            for (allele, &value) in draw.iter().enumerate() {
+                locus[allele * populations + population] = value.max(SMALLEST);
             }
-        });
+        }
     }
 }
 
@@ -182,87 +202,137 @@ impl Ancestral {
         let mut rng = stream(seed, Purpose::Priors, iteration, 1);
         let populations = self.drift.len();
         let Self { values, drift, drift_steps, prior_shape, prior_rate, .. } = self;
-        for (population, (drift, step)) in drift.iter_mut().zip(drift_steps).enumerate() {
-            let ln_density = |drift: f64| {
-                // Below this value the population is the same as the ancestral.
-                if !(1e-12..1.0).contains(&drift) {
-                    return f64::NEG_INFINITY;
-                }
-                let size = size_from_drift(drift);
-                let of_locus = |alleles: &Range<usize>| {
+
+        // Given the ancestral frequencies, the populations are independent.
+        // One pass over the loci is enough to update all of them.
+        let proposals: Vec<f64> =
+            drift.iter().zip(&*drift_steps).map(|(&x, step)| step.propose(&mut rng, x)).collect();
+        // Below this value the population is the same as the ancestral.
+        let is_valid = |drift: f64| (1e-12..1.0).contains(&drift);
+        let ln_ratio = |block: &Block, population: usize| {
+            let proposal = proposals[population];
+            if !is_valid(proposal) {
+                return 0.0;
+            }
+            let ln_probability = |size: f64| {
+                let (mut alleles, mut loci) = (LnRisingSum::default(), LnRisingSum::default());
+                for locus in &block.loci {
                     let mut total = 0;
-                    let mut sum = 0.0;
-                    for allele in alleles.clone() {
+                    for allele in locus.clone() {
                         let count = counts[allele * populations + population];
-                        sum += ln_rising(values[allele] * size, count);
+                        alleles.add(values[allele] * size, count);
                         total += count;
                     }
-                    sum - ln_rising(size, total)
-                };
-                let of_blocks: Vec<f64> =
-                    blocks.par_iter().map(|b| b.loci.iter().map(of_locus).sum()).collect();
-                (*prior_shape - 1.0) * drift.ln() - *prior_rate * drift
-                    + of_blocks.iter().sum::<f64>()
+                    loci.add(size, total);
+                }
+                alleles.finish() - loci.finish()
             };
-            step.walk(&mut rng, drift, adapting, ln_density);
+            ln_probability(size_from_drift(proposal))
+                - ln_probability(size_from_drift(drift[population]))
+        };
+        let of_blocks: Vec<Vec<f64>> = blocks
+            .par_iter()
+            .map(|block| (0..populations).map(|population| ln_ratio(block, population)).collect())
+            .collect();
+
+        for (population, (drift, step)) in drift.iter_mut().zip(drift_steps).enumerate() {
+            let proposal = proposals[population];
+            let ln_ratio = if is_valid(proposal) {
+                (*prior_shape - 1.0) * (proposal / *drift).ln() - *prior_rate * (proposal - *drift)
+                    + of_blocks.iter().map(|block| block[population]).sum::<f64>()
+            } else {
+                f64::NEG_INFINITY
+            };
+            step.decide(&mut rng, drift, proposal, adapting, ln_ratio);
         }
     }
+}
 
-    /// Moves some frequency between two random alleles of each locus.
-    fn update_values(
-        &mut self,
+/// What the update of the ancestral frequencies reads.
+#[derive(Debug)]
+struct AncestralPrior {
+    /// Total of the Dirichlet shapes of each population.
+    sizes: Vec<f64>,
+    allele_prior: f64,
+}
+
+/// A proposal to move some frequency between two alleles of a locus.
+#[derive(Clone, Copy, Debug)]
+struct Move {
+    /// The alleles that lose and gain, as positions in the block.
+    alleles: [usize; 2],
+    old: [f64; 2],
+    new: [f64; 2],
+}
+
+impl AncestralPrior {
+    /// Moves some frequency between random pairs of alleles of each locus.
+    ///
+    /// It returns the number of accepted moves and of proposals.
+    fn update_block(
+        &self,
+        rng: &mut impl Rng,
+        block: &Block,
         counts: &[u32],
-        blocks: &[Block],
-        allele_prior: f64,
-        seed: u64,
-        iteration: u64,
-        adapting: bool,
-    ) {
-        let populations = self.drift.len();
-        let sizes: Vec<f64> = self.drift.iter().copied().map(size_from_drift).collect();
-        let width = self.step.width();
-        let update_block = |(index, (block, mut values)): (usize, (&Block, &mut [f64]))| {
-            let mut rng = stream(seed, Purpose::Loci, iteration, 2 * index);
-            let (mut accepted, mut proposals) = (0_u32, 0_u32);
-            for alleles in &block.loci {
-                let locus;
-                (locus, values) = values.split_at_mut(alleles.len());
-                for _ in 1..alleles.len() {
-                    let (from, to) = draw_pair(&mut rng, alleles.len());
-                    let change = width * normal(&mut rng);
-                    let (old_from, old_to) = (locus[from], locus[to]);
-                    let (new_from, new_to) = (old_from - change, old_to + change);
-                    proposals += 1;
-                    if new_from <= 0.0 || new_to <= 0.0 {
-                        continue;
-                    }
-                    let mut ln_ratio = (allele_prior - 1.0)
-                        * (new_from.ln() + new_to.ln() - old_from.ln() - old_to.ln());
-                    for (population, size) in sizes.iter().enumerate() {
-                        let count =
-                            |allele| counts[(alleles.start + allele) * populations + population];
-                        let (count_from, count_to) = (count(from), count(to));
-                        ln_ratio += ln_rising(size * new_from, count_from)
-                            - ln_rising(size * old_from, count_from)
-                            + ln_rising(size * new_to, count_to)
-                            - ln_rising(size * old_to, count_to);
-                    }
-                    if accept(&mut rng, ln_ratio) {
-                        (locus[from], locus[to]) = (new_from, new_to);
-                        accepted += 1;
-                    }
+        width: f64,
+        values: &mut [f64],
+    ) -> (u32, u32) {
+        let start = block.alleles().start;
+        let most_alleles = block.loci.iter().map(Range::len).max().unwrap_or(0);
+        let (mut accepted, mut proposals) = (0, 0);
+        let mut moves = Vec::with_capacity(block.loci.len());
+        // Each round has one move of each locus, so that they are independent.
+        for round in 1..most_alleles {
+            moves.clear();
+            for locus in block.loci.iter().filter(|locus| locus.len() > round) {
+                let (from, to) = draw_pair(rng, locus.len());
+                let alleles = [from, to].map(|allele| locus.start - start + allele);
+                let change = width * normal(rng);
+                let old = alleles.map(|allele| values[allele]);
+                let new = [old[0] - change, old[1] + change];
+                proposals += 1;
+                if new[0] > 0.0 && new[1] > 0.0 {
+                    moves.push(Move { alleles, old, new });
                 }
             }
-            (accepted, proposals)
-        };
-        let (accepted, proposals) = split(&mut self.values, blocks, 1)
-            .into_par_iter()
-            .enumerate()
-            .map(update_block)
-            .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-        if adapting && proposals > 0 {
-            self.step.adapt(f64::from(accepted) / f64::from(proposals));
+            for (step, ln_ratio) in moves.iter().zip(self.ln_ratios(&moves, counts, start)) {
+                if accept(rng, ln_ratio) {
+                    values[step.alleles[0]] = step.new[0];
+                    values[step.alleles[1]] = step.new[1];
+                    accepted += 1;
+                }
+            }
         }
+        (accepted, proposals)
+    }
+
+    fn ln_ratios(&self, moves: &[Move], counts: &[u32], start: usize) -> Vec<f64> {
+        let populations = self.sizes.len();
+        let mut ln_ratios: Vec<f64> = if self.allele_prior == 1.0 {
+            vec![0.0; moves.len()]
+        } else {
+            let ln_prior = |x: [f64; 2]| (self.allele_prior - 1.0) * (x[0].ln() + x[1].ln());
+            moves.iter().map(|step| ln_prior(step.new) - ln_prior(step.old)).collect()
+        };
+        let mut shapes = vec![0.0; moves.len()];
+        let mut copies = vec![0.0; moves.len()];
+        let mut terms = vec![0.0; moves.len()];
+        for (population, size) in self.sizes.iter().enumerate() {
+            for side in 0..2 {
+                for (copies, step) in copies.iter_mut().zip(moves) {
+                    let allele = start + step.alleles[side];
+                    *copies = f64::from(counts[allele * populations + population]);
+                }
+                for (sign, is_new) in [(1.0, true), (-1.0, false)] {
+                    for (shape, step) in shapes.iter_mut().zip(moves) {
+                        *shape = size * if is_new { step.new[side] } else { step.old[side] };
+                    }
+                    ln_rising_each(&shapes, &copies, &mut terms);
+                    ln_ratios.iter_mut().zip(&terms).for_each(|(sum, term)| *sum += sign * term);
+                }
+            }
+        }
+        ln_ratios
     }
 }
 
@@ -286,7 +356,7 @@ fn split<'a>(
 ) -> Vec<(&'a Block, &'a mut [f64])> {
     let mut parts = Vec::with_capacity(blocks.len());
     for block in blocks {
-        let (part, rest) = values.split_at_mut(block.alleles() * per_allele);
+        let (part, rest) = values.split_at_mut(block.alleles().len() * per_allele);
         parts.push((block, part));
         values = rest;
     }
