@@ -182,6 +182,13 @@ pub struct Run {
     pub threads: usize,
 }
 
+impl Run {
+    /// Number of iterations, with the burn-in.
+    pub fn total(&self) -> u64 {
+        self.burn_in + self.iterations
+    }
+}
+
 impl Default for Run {
     fn default() -> Self {
         Self { burn_in: 10_000, iterations: 20_000, seed: None, threads: 0 }

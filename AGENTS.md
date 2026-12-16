@@ -34,7 +34,8 @@ implementação dos modelos do programa STRUCTURE **a partir dos artigos**.
 ## Comandos
 
 ```sh
-scripts/check.sh    # formatação, clippy e testes: define "pronto"
+scripts/check.sh    # formatação, clippy e testes (Rust e Python): define "pronto"
+uv run pytest       # só os testes do Python; recompila o módulo se preciso
 cargo build --release
 uv run --no-project --with numpy python validation/compare_with_structure.py \
     CAMINHO/structure target/release/popstrata
@@ -50,6 +51,10 @@ Para testar só os wheels, rode o workflow manualmente.
 
 ## Estrutura
 
+O repositório tem dois pacotes Cargo: o principal, com a biblioteca e o programa,
+e `python/`, com o módulo em PyO3. O segundo só converte dados: a lógica fica no
+primeiro, onde `unsafe` é proibido.
+
 ```
 src/config.rs        configuração em TOML e validação
 src/genotypes.rs     matriz de genótipos; leitura de .bed, .csv e .tsv
@@ -62,4 +67,9 @@ src/frequencies.rs   frequências alélicas, população ancestral e deriva
 src/report.rs        resumos das amostras e arquivos de saída
 src/random.rs        sequências aleatórias, sorteios e passos de Metropolis
 src/special.rs       funções especiais
+src/run.rs           laço de uma execução completa, usado pelo programa e pelo Python
+src/cli.rs           linha de comando
+python/src/lib.rs    módulo compilado do Python
+python/popstrata/    API pública do Python (`infer`) e o comando `popstrata` do wheel
+python/tests/        testes do pacote Python
 ```

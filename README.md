@@ -23,8 +23,8 @@ It does not have the linkage model and the recessive alleles of STRUCTURE.
 pip install popstrata
 ```
 
-The package has the compiled program, so it does not need Rust. To build it from
-the source, run `cargo install --path .`.
+The package has the compiled program and a Python module, so it does not need
+Rust. To build only the program, run `cargo install --path .`.
 
 Write a file `run.toml`:
 
@@ -45,8 +45,24 @@ popstrata run.toml
 The results go to the folder `results`. Run it again with other seeds, as a
 chain can get stuck: `popstrata run.toml --seed 2 -o results2`.
 
+## Use in Python
+
+```python
+import numpy as np
+import popstrata
+
+# Individuals, loci and the two copies of each one. -1 is a missing allele.
+genotypes = np.random.default_rng(1).integers(0, 2, size=(20, 100, 2))
+result = popstrata.infer(genotypes, 3, seed=1, burn_in=1000, iterations=1000)
+result.ancestry     # share of each population in each individual
+result.ln_evidence  # to compare numbers of populations
+```
+
+[docs/python.md](docs/python.md) has more examples.
+
 ## Documentation
 
+- [Python](docs/python.md): genotypes, groups and results as arrays.
 - [Configuration](docs/configuration.md): settings, input and output files.
 - [Model and sampler](docs/model.md).
 - [Coming from STRUCTURE](docs/structure-mapping.md).

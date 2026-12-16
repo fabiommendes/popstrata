@@ -11,6 +11,7 @@
 pub mod ancestry;
 pub mod batch;
 pub mod chain;
+pub mod cli;
 pub mod config;
 pub mod frequencies;
 pub mod genotypes;
@@ -18,4 +19,5 @@ pub mod groups;
 pub mod likelihood;
 pub mod random;
 pub mod report;
+pub mod run;
 pub mod special;

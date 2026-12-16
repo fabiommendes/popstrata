@@ -8,7 +8,8 @@ step() {
     "$@"
 }
 
-step cargo fmt --check
-step cargo clippy --all-targets --locked -- -D warnings
+step cargo fmt --all --check
+step cargo clippy --workspace --all-targets --locked -- -D warnings
 step cargo test --locked
+step uv run --locked pytest -q
 printf '\ncheck: ok\n'

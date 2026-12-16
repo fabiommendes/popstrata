@@ -1,10 +1,19 @@
-[package]
-name = "popstrata"
-version = "0.1.1"
+[workspace]
+members = ["python"]
+
+[workspace.package]
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Bayesian inference of population structure and admixture from multilocus genotypes"
 repository = "https://github.com/fabiommendes/popstrata"
+
+[package]
+name = "popstrata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bayesian inference of population structure and admixture from multilocus genotypes"
 
 [dependencies]
 anyhow = "1.0.105"

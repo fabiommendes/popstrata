@@ -8,13 +8,15 @@ description = "Bayesian inference of population structure and admixture from mul
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dynamic = ["version"]
+dependencies = ["numpy>=1.26"]
 keywords = ["population genetics", "admixture", "population structure"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
     "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
@@ -22,8 +24,28 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/fabiommendes/popstrata"
 
-# The wheel only has the program, without a Python module.
+[project.scripts]
+popstrata = "popstrata:_main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
 [tool.maturin]
-bindings = "bin"
+manifest-path = "python/Cargo.toml"
+python-source = "python"
+module-name = "popstrata._popstrata"
 strip = true
 include = [{ path = "docs/*.md", format = "sdist" }]
+
+[tool.uv]
+# Without these keys, `uv sync` keeps the old build after a change in the code.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.*" },
+    { file = "src/**/*.rs" },
+    { file = "python/Cargo.toml" },
+    { file = "python/src/*.rs" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]

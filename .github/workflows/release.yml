@@ -1,4 +1,4 @@
-# Builds the wheels. A tag such as v0.1.0 also publishes them on PyPI, which
+# Builds and tests the wheels. A tag such as v0.1.0 also publishes them on PyPI, which
 # must have this workflow as a trusted publisher of the project.
 name: Release
 
@@ -34,6 +34,31 @@ jobs:
           name: wheel-${{ matrix.os }}-${{ matrix.target }}
           path: dist
 
+  # There is no test of the wheel for macOS on Intel.
+  test:
+    needs: wheels
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+        wheel:
+          - { os: ubuntu-latest, name: wheel-ubuntu-latest-x86_64 }
+          - { os: ubuntu-24.04-arm, name: wheel-ubuntu-latest-aarch64 }
+          - { os: macos-latest, name: wheel-macos-latest-aarch64 }
+          - { os: windows-latest, name: wheel-windows-latest-x64 }
+    runs-on: ${{ matrix.wheel.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.wheel.name }}
+          path: dist
+      - shell: bash
+        run: |
+          uv run --no-project --python ${{ matrix.python }} \
+              --with pytest --with "$(ls dist/*.whl)" pytest -q python/tests
+
   sdist:
     runs-on: ubuntu-latest
     steps:
@@ -49,7 +74,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    needs: [wheels, sdist]
+    needs: [wheels, test, sdist]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

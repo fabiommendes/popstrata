@@ -68,6 +68,22 @@ impl Summary {
         self.mean(&self.shares)
     }
 
+    /// Posterior mean of the frequency of each allele and population.
+    pub fn frequencies(&self) -> Vec<f64> {
+        self.mean(&self.frequencies)
+    }
+
+    /// Posterior mean of the ancestral frequencies. It is empty if the model does
+    /// not have them.
+    pub fn ancestral(&self) -> Vec<f64> {
+        self.mean(&self.ancestral)
+    }
+
+    /// Posterior mean of each parameter, in the order of `hyperparameters`.
+    pub fn hyperparameters(&self) -> Vec<f64> {
+        self.mean(&self.hyperparameters)
+    }
+
     /// Posterior mean of the probability of each possible origin.
     pub fn origins(&self) -> Vec<f64> {
         self.mean(&self.origins)
@@ -119,11 +135,15 @@ fn quantile(histogram: &[u32], probability: f64) -> f64 {
 }
 
 /// All scalar parameters of the model, in the order of their names.
-fn hyperparameters(chain: &Chain) -> Vec<f64> {
+pub fn hyperparameters(chain: &Chain) -> Vec<f64> {
     [chain.ancestry_prior().hyperparameters().as_slice(), chain.frequencies().drift()].concat()
 }
 
-fn hyperparameter_names(chain: &Chain, populations: &[String], groups: &[String]) -> Vec<String> {
+pub fn hyperparameter_names(
+    chain: &Chain,
+    populations: &[String],
+    groups: &[String],
+) -> Vec<String> {
     let mut names = chain.ancestry_prior().hyperparameter_names(populations, groups);
     if !chain.frequencies().drift().is_empty() {
         names.extend(populations.iter().map(|name| format!("drift.{name}")));
@@ -132,7 +152,7 @@ fn hyperparameter_names(chain: &Chain, populations: &[String], groups: &[String]
 }
 
 /// Names of the populations: the groups that they come from, if known.
-fn population_names(config: &Config, groups: &Groups) -> Vec<String> {
+pub fn population_names(config: &Config, groups: &Groups) -> Vec<String> {
     let known =
         if config.model.groups == GroupRole::Origin { groups.labels.as_slice() } else { &[] };
     (0..config.model.populations)
@@ -211,7 +231,7 @@ pub fn write(
     }
 
     let names = hyperparameter_names(chain, &populations, &groups.labels);
-    let values = summary.mean(&summary.hyperparameters).into_iter().map(toml::Value::Float);
+    let values = summary.hyperparameters().into_iter().map(toml::Value::Float);
     let file = SummaryFile {
         version: env!("CARGO_PKG_VERSION"),
         seed,
@@ -270,13 +290,13 @@ fn write_frequencies(
     populations: &[String],
 ) -> Result<()> {
     let mut writer = create(directory, "frequencies.csv")?;
-    let ancestral = summary.mean(&summary.ancestral);
+    let ancestral = summary.ancestral();
     let mut header = vec!["locus".to_owned(), "allele".to_owned()];
     header.extend((!ancestral.is_empty()).then(|| "ancestral".to_owned()));
     header.extend_from_slice(populations);
     writer.write_record(&header)?;
 
-    let frequencies = summary.mean(&summary.frequencies);
+    let frequencies = summary.frequencies();
     let alleles =
         genotypes.loci.iter().flat_map(|l| l.alleles.iter().map(move |allele| (&l.name, allele)));
     let rows = alleles.zip(frequencies.chunks_exact(populations.len()));

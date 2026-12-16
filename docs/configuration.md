@@ -49,6 +49,8 @@ trace_every = 10
 The values are the defaults, except in `data`, `model.populations` and `seed`.
 [model.md](model.md) explains what each model assumes.
 
+The Python function `infer` takes the same settings (see [python.md](python.md)).
+
 The options `--populations`, `--seed`, `--threads` and `--output` replace the
 values of the file. They help to run several values of K:
 
