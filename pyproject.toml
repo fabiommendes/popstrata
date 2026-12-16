@@ -1,0 +1,29 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "popstrata"
+description = "Bayesian inference of population structure and admixture from multilocus genotypes"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dynamic = ["version"]
+keywords = ["population genetics", "admixture", "population structure"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+[project.urls]
+Homepage = "https://github.com/fabiommendes/popstrata"
+
+# The wheel only has the program, without a Python module.
+[tool.maturin]
+bindings = "bin"
+strip = true
+include = [{ path = "docs/*.md", format = "sdist" }]

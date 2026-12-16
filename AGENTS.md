@@ -42,6 +42,12 @@ uv run --no-project --with numpy python validation/compare_with_structure.py \
 
 O sandbox do Claude Code não roda o `sccache`: use `RUSTC_WRAPPER= cargo ...`.
 
+## Publicação
+
+Atualize a versão em `Cargo.toml` e envie a tag `vX.Y.Z`. O
+`.github/workflows/release.yml` gera os wheels com `maturin` e publica no PyPI.
+Para testar só os wheels, rode o workflow manualmente.
+
 ## Estrutura
 
 ```

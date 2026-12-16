@@ -20,8 +20,11 @@ It does not have the linkage model and the recessive alleles of STRUCTURE.
 ## Use
 
 ```sh
-cargo install --path .
+pip install popstrata
 ```
+
+The package has the compiled program, so it does not need Rust. To build it from
+the source, run `cargo install --path .`.
 
 Write a file `run.toml`:
 
