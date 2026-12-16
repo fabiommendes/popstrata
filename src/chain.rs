@@ -34,9 +34,14 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// Number of iterations of the warm-up.
+    fn warm_up(burn_in: u64) -> u64 {
+        burn_in / 2
+    }
+
     /// The first half of the burn-in is the warm-up.
     pub fn of(iteration: u64, burn_in: u64) -> Self {
-        if iteration <= burn_in / 2 {
+        if iteration <= Self::warm_up(burn_in) {
             Self::WarmUp
         } else if iteration <= burn_in {
             Self::BurnIn
@@ -60,6 +65,8 @@ pub struct Chain<'a> {
     populations: usize,
     seed: u64,
     iteration: u64,
+    /// Number of iterations of the warm-up.
+    warm_up: u64,
     ancestry_prior: AncestryPrior,
     frequencies: Frequencies,
     origins: Option<Origins>,
@@ -200,6 +207,7 @@ impl<'a> Chain<'a> {
             populations,
             seed,
             iteration: 0,
+            warm_up: Phase::warm_up(config.run.burn_in),
             ancestry_prior,
             frequencies: Frequencies::new(
                 genotypes,
@@ -265,10 +273,16 @@ impl<'a> Chain<'a> {
             self.frequencies.update_drift(&self.allele_copies, seed, iteration, adapting);
         }
         self.frequencies.update(&self.allele_copies, seed, iteration, adapting);
-        self.update_individuals();
+        // An individual that changes its population as a whole rarely leaves a wrong
+        // mode. So the likelihood starts weak, and the populations separate slowly.
+        let likelihood_power = match phase {
+            Phase::WarmUp => (iteration as f64 / self.warm_up as f64).min(1.0).powi(3),
+            _ => 1.0,
+        };
+        self.update_individuals(likelihood_power);
     }
 
-    fn update_individuals(&mut self) {
+    fn update_individuals(&mut self, likelihood_power: f64) {
         let Self { genotypes, populations, seed, iteration, .. } = *self;
         self.table.update(genotypes, self.frequencies.values());
         let context = Context {
@@ -277,6 +291,7 @@ impl<'a> Chain<'a> {
             ancestry_prior: &self.ancestry_prior,
             origins: self.origins.as_ref(),
             jump: iteration.is_multiple_of(JUMP_EVERY),
+            likelihood_power,
         };
         let individuals = &self.individuals;
         let per_individual = self.origins.as_ref().map_or(0, Origins::len);
@@ -383,6 +398,8 @@ struct Context<'a> {
     ancestry_prior: &'a AncestryPrior,
     origins: Option<&'a Origins>,
     jump: bool,
+    /// Power of the likelihood in the single ancestry model.
+    likelihood_power: f64,
 }
 
 impl Context<'_> {
@@ -444,7 +461,7 @@ impl Context<'_> {
                 sources.ln_populations(&mut ln_likelihoods);
                 let prior = prior.of(individual.hint);
                 for ((share, ln), prior) in shares.iter_mut().zip(&ln_likelihoods).zip(prior) {
-                    *share = ln + prior.ln();
+                    *share = ln * self.likelihood_power + prior.ln();
                 }
                 normalize_ln(shares);
                 let population = draw_index(rng, shares);

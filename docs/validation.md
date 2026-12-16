@@ -25,8 +25,8 @@ comes from the seed.
 | :-- | --: | --: | --: |
 | Admixed, correlated | 300 | 0.010 to 0.011 | 0.009 to 0.010 |
 | Admixed, independent | 300 | 0.005 | 0.005 |
-| Single, correlated | 100 | 0.000 to 0.001 | 0.000 |
-| Single, independent | 100 | 0.001 to 0.002 | 0.000 to 0.001, and 0.433 in a stuck chain |
+| Single, correlated | 100 | 0.000 to 0.001 | 0.001 |
+| Single, independent | 100 | 0.001 to 0.002 | 0.001 |
 | Origin, no missing data | 100 | 0.001 | 0.001 |
 | Origin, 2% of missing alleles | 100 | 0.000 | 0.004 to 0.005 |
 | Admixed, weak structure | 100 | 0.022 to 0.025 | 0.033 to 0.077 |
@@ -34,8 +34,7 @@ comes from the seed.
 | Single, hint, weak structure | 100 | 0.005 to 0.018 | 0.020 to 0.021 |
 
 In the first five rows, the two programs agree as well as two runs of the same
-program, except for a chain that got stuck (see below). Drift, concentration and
-likelihood agree too.
+program. Drift, concentration and likelihood agree too.
 
 The other rows differ:
 
@@ -66,12 +65,22 @@ and at K = 1 for data without structure, for K from 1 to 5 and three seeds.
 
 ## Stuck chains
 
-A chain can stay in a wrong mode until the end. With 40 seeds and 1,000
-iterations of burn-in, this happened in 5 runs of the single, independent model
-in one data set, and in none in another. STRUCTURE, with 3,000 iterations of
-burn-in, had none in both. In the single, correlated model, both programs had 2
-in the first data set. These runs have a much lower `ln_evidence`, so compare
-some seeds before you use a result.
+In the single ancestry model, a chain can stay in a wrong mode until the end. The
+warm-up with a weaker likelihood (see [the sampler](model.md#sampler)) makes this
+less common. The table counts the chains with a mean log likelihood at least 40
+below the best one, after 1,000 iterations of burn-in, for 150 individuals:
+
+| Frequencies | Populations | Loci | Chains | Stuck, full likelihood | Stuck, now |
+| :-- | --: | --: | --: | --: | --: |
+| Independent | 3 | 100 | 180 | 13 | 0 |
+| Independent | 6 | 200 | 60 | 52 | 13 |
+| Independent | 4 | 2,000 | 30 | 25 | 3 |
+| Correlated | 3 | 100 | 180 | 6 | 0 |
+| Correlated | 6 | 200 | 60 | 0 | 0 |
+| Correlated | 4 | 2,000 | 30 | 2 | 0 |
+
+A chain can still get stuck, so compare the `ln_evidence` of some seeds before
+you use a result. `tests/start.rs` checks the start of the chain.
 
 ## Speed
 
