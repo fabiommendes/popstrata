@@ -65,22 +65,23 @@ and at K = 1 for data without structure, for K from 1 to 5 and three seeds.
 
 ## Stuck chains
 
-In the single ancestry model, a chain can stay in a wrong mode until the end. The
-warm-up with a weaker likelihood (see [the sampler](model.md#sampler)) makes this
-less common. The table counts the chains with a mean log likelihood at least 40
-below the best one, after 1,000 iterations of burn-in, for 150 individuals:
+In the single ancestry model, a chain can stay in a wrong mode until the end. To
+avoid it, the individuals are admixed in the warm-up (see
+[the sampler](model.md#sampler)). The table counts the chains with a mean log
+likelihood at least 40 below the best one, for 150 individuals. popstrata had
+1,000 iterations of burn-in, and STRUCTURE 3,000:
 
-| Frequencies | Populations | Loci | Chains | Stuck, full likelihood | Stuck, now |
+| Frequencies | Populations | Loci | Chains | STRUCTURE | popstrata |
 | :-- | --: | --: | --: | --: | --: |
-| Independent | 3 | 100 | 180 | 13 | 0 |
-| Independent | 6 | 200 | 60 | 52 | 13 |
-| Independent | 4 | 2,000 | 30 | 25 | 3 |
-| Correlated | 3 | 100 | 180 | 6 | 0 |
-| Correlated | 6 | 200 | 60 | 0 | 0 |
-| Correlated | 4 | 2,000 | 30 | 2 | 0 |
+| Independent | 3 | 100 | 60 | 0 | 0 |
+| Independent | 6 | 200 | 60 | 4 | 2 |
+| Independent | 4 | 2,000 | 30 | 17 | 2 |
+| Correlated | 3 | 100 | 60 | 5 | 0 |
+| Correlated | 6 | 200 | 60 | 1 | 3 |
 
-A chain can still get stuck, so compare the `ln_evidence` of some seeds before
-you use a result. `tests/start.rs` checks the start of the chain.
+In 18 other data sets, with 4 to 8 populations, 7 of 576 chains got stuck. So
+compare the `ln_evidence` of some seeds before you use a result. `tests/start.rs`
+checks the start of the chain.
 
 ## Speed
 

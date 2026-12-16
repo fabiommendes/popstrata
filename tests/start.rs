@@ -37,13 +37,16 @@ fn genotypes() -> Genotypes {
 fn found_populations(chain: &Chain) -> bool {
     let populations: Vec<usize> = chain
         .shares()
-        .chunks_exact(POPULATIONS)
+        .as_chunks::<POPULATIONS>()
+        .0
+        .iter()
         .map(|shares| (0..POPULATIONS).max_by(|&a, &b| shares[a].total_cmp(&shares[b])).unwrap())
         .collect();
     let mut first: Vec<usize> = populations.iter().step_by(MEMBERS).copied().collect();
     first.sort_unstable();
     first.dedup();
-    let together = populations.chunks_exact(MEMBERS).all(|x| x.iter().all(|&y| y == x[0]));
+    let together =
+        populations.as_chunks::<MEMBERS>().0.iter().all(|x| x.iter().all(|&y| y == x[0]));
     together && first.len() == POPULATIONS
 }
 

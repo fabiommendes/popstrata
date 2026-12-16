@@ -86,10 +86,9 @@ In the first half of the burn-in, the parameters of the priors keep their
 starting values. The chain starts with random sources, without any structure. If
 the priors adjust to this state, the chain can get stuck there.
 
-In the single ancestry model, the likelihood of each individual also has a power
-in this phase, the cube of the fraction of it that has passed. With the full
-likelihood from the start, the chain often gets stuck with two populations
-together and another one divided.
+In the single ancestry model, the individuals are admixed in this phase, with a
+concentration of 3. If each one has a single population from the start, the chain
+often gets stuck with two populations together and another one divided.
 
 Every ten iterations, the admixed individuals also try to replace all their
 shares by a draw from the prior. This lets them jump between populations when the

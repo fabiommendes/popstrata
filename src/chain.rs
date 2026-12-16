@@ -273,16 +273,13 @@ impl<'a> Chain<'a> {
             self.frequencies.update_drift(&self.allele_copies, seed, iteration, adapting);
         }
         self.frequencies.update(&self.allele_copies, seed, iteration, adapting);
-        // An individual that changes its population as a whole rarely leaves a wrong
-        // mode. So the likelihood starts weak, and the populations separate slowly.
-        let likelihood_power = match phase {
-            Phase::WarmUp => (iteration as f64 / self.warm_up as f64).min(1.0).powi(3),
-            _ => 1.0,
-        };
-        self.update_individuals(likelihood_power);
+        // The last iteration of the warm-up gives a single population to each
+        // individual, as the priors expect.
+        let starts_admixed = phase == Phase::WarmUp && iteration < self.warm_up;
+        self.update_individuals(starts_admixed);
     }
 
-    fn update_individuals(&mut self, likelihood_power: f64) {
+    fn update_individuals(&mut self, starts_admixed: bool) {
         let Self { genotypes, populations, seed, iteration, .. } = *self;
         self.table.update(genotypes, self.frequencies.values());
         let context = Context {
@@ -291,7 +288,7 @@ impl<'a> Chain<'a> {
             ancestry_prior: &self.ancestry_prior,
             origins: self.origins.as_ref(),
             jump: iteration.is_multiple_of(JUMP_EVERY),
-            likelihood_power,
+            starts_admixed,
         };
         let individuals = &self.individuals;
         let per_individual = self.origins.as_ref().map_or(0, Origins::len);
@@ -398,8 +395,8 @@ struct Context<'a> {
     ancestry_prior: &'a AncestryPrior,
     origins: Option<&'a Origins>,
     jump: bool,
-    /// Power of the likelihood in the single ancestry model.
-    likelihood_power: f64,
+    /// Whether individuals of a single population are admixed for now.
+    starts_admixed: bool,
 }
 
 impl Context<'_> {
@@ -456,12 +453,17 @@ impl Context<'_> {
                 }
                 sources.draw(rng, shares, copies, allele_copies)
             }
+            (AncestryPrior::Single(_), ..) if self.starts_admixed => {
+                let posterior = copies.iter().map(|&n| START_CONCENTRATION + f64::from(n));
+                draw_dirichlet(rng, posterior, shares);
+                sources.draw(rng, shares, copies, allele_copies)
+            }
             (AncestryPrior::Single(prior), ..) => {
                 let mut ln_likelihoods = vec![0.0; shares.len()];
                 sources.ln_populations(&mut ln_likelihoods);
                 let prior = prior.of(individual.hint);
                 for ((share, ln), prior) in shares.iter_mut().zip(&ln_likelihoods).zip(prior) {
-                    *share = ln * self.likelihood_power + prior.ln();
+                    *share = ln + prior.ln();
                 }
                 normalize_ln(shares);
                 let population = draw_index(rng, shares);
@@ -475,6 +477,14 @@ impl Context<'_> {
         }
     }
 }
+
+/// Concentration of the admixed start of the single ancestry model.
+///
+/// An individual that changes its population as a whole rarely leaves a wrong
+/// mode. Admixed individuals move one allele at a time, so the populations
+/// separate slowly. Among the values from 0.05 to 10, 3 had the fewest chains in a
+/// wrong mode.
+const START_CONCENTRATION: f64 = 3.0;
 
 /// Case of `Sources::migrant_weights` where all alleles come from the migrant.
 const ALL_MIGRANT: usize = 3;

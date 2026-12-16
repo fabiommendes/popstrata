@@ -100,7 +100,7 @@ directory = "out"
 | `SEED`, `RANDOMIZE` | `run.seed`. Without it, each run is different |
 | `ALPHAPROPSD`, `LOCPRIORSTEP` | Not needed: the proposals adapt during the burn-in |
 | `METROFREQ` | Not needed: fixed at 10 |
-| `ADMBURNIN` | Not supported: it belongs to the linkage model |
+| `ADMBURNIN` | Not needed: the first half of `run.burn_in`. In STRUCTURE, it is 2,500 for any `BURNIN` |
 
 ## Output
 
