@@ -52,7 +52,9 @@ impl Summary {
         add(&mut self.ancestral, chain.frequencies().ancestral().unwrap_or(&[]));
         add(&mut self.origins, chain.origin_probabilities());
         add(&mut self.hyperparameters, &hyperparameters(chain));
-        for (histogram, share) in self.histograms.chunks_exact_mut(BINS).zip(chain.shares()) {
+        for (histogram, share) in
+            self.histograms.as_chunks_mut::<BINS>().0.iter_mut().zip(chain.shares())
+        {
             histogram[((share * BINS as f64) as usize).min(BINS - 1)] += 1;
         }
         let value = chain.ln_likelihood();
